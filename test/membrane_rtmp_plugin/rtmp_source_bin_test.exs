@@ -2,8 +2,10 @@ defmodule Membrane.RTMP.SourceBin.IntegrationTest do
   use ExUnit.Case, async: true
 
   import Membrane.Testing.Assertions
+  import Membrane.ChildrenSpec
 
   require Logger
+  require Membrane.Pad
 
   alias Membrane.Testing
 
@@ -15,6 +17,114 @@ defmodule Membrane.RTMP.SourceBin.IntegrationTest do
   @stream_length_ms 3000
   @video_frame_duration_ms 42
   @audio_frame_duration_ms 24
+
+  test "default initialization keeps the original source and demuxer specification" do
+    options = %Membrane.RTMP.SourceBin{client_ref: self()}
+
+    expected =
+      child(:src, %Membrane.RTMP.Source{
+        client_ref: self(),
+        url: nil,
+        client_timeout: Membrane.Time.seconds(5)
+      })
+      |> child(:demuxer, Membrane.FLV.Demuxer)
+
+    assert {[spec: ^expected], state} = Membrane.RTMP.SourceBin.handle_init(%{}, options)
+
+    assert_raise ArgumentError, "Linking the :raw output requires raw_output?: true", fn ->
+      Membrane.RTMP.SourceBin.handle_pad_added(Membrane.Pad.ref(:raw, 1), %{}, state)
+    end
+  end
+
+  test "without a raw pad the source links directly to the demuxer" do
+    {pipeline, _chunks} = start_fixture_pipeline(:unlinked)
+    assert_end_of_stream(pipeline, :audio_sink, :input, 5_000)
+    assert_end_of_stream(pipeline, :video_sink, :input, 5_000)
+    source = :sys.get_state(pipeline).children.src.pid
+    state = :sys.get_state(source)
+
+    assert Map.keys(state.children) |> Enum.sort() ==
+             [:audio_parser, :demuxer, :funnel_audio, :funnel_video, :src, :video_parser]
+
+    assert state.children.src.module == Membrane.RTMP.Source
+    assert state.children.demuxer.module == Membrane.FLV.Demuxer
+
+    assert Enum.any?(state.links, fn {_id, link} ->
+             link.from.child == :src and link.to.child == :demuxer
+           end)
+  end
+
+  test "raw output preserves every source buffer without waiting for raw demand" do
+    {pipeline, chunks} = start_fixture_pipeline(:raw)
+    assert_end_of_stream(pipeline, :audio_sink, :input, 5_000)
+    assert_end_of_stream(pipeline, :video_sink, :input, 5_000)
+    refute_sink_buffer(pipeline, :raw_sink, _buffer)
+    Testing.Pipeline.notify_child(pipeline, :raw_sink, {:make_demand, length(chunks)})
+
+    for chunk <- chunks do
+      assert_sink_buffer(pipeline, :raw_sink, %Membrane.Buffer{payload: ^chunk}, 5_000)
+    end
+
+    assert_end_of_stream(pipeline, :raw_sink, :input)
+  end
+
+  defp start_fixture_pipeline(mode) do
+    <<header::binary-size(13), tags::binary>> = File.read!(@input_file)
+    [first | rest] = fixture_tags(tags, [])
+    chunks = [header <> first | rest]
+    chunks = (chunks ++ List.duplicate(rest, 3)) |> List.flatten()
+    feeder = spawn_link(fn -> feed_fixture(chunks, nil) end)
+    on_exit(fn -> Process.exit(feeder, :kill) end)
+
+    spec = [
+      child(:src, %Membrane.RTMP.SourceBin{client_ref: feeder, raw_output?: mode == :raw})
+      |> via_out(:audio)
+      |> child(:audio_sink, Testing.Sink),
+      get_child(:src) |> via_out(:video) |> child(:video_sink, Testing.Sink)
+    ]
+
+    spec =
+      case mode do
+        :unlinked ->
+          spec
+
+        :raw ->
+          spec ++
+            [
+              get_child(:src)
+              |> via_out(:raw)
+              |> via_in(:input, toilet_capacity: 10_000)
+              |> child(:raw_sink, %Testing.Sink{autodemand: false})
+            ]
+      end
+
+    pipeline = Testing.Pipeline.start_link_supervised!(spec: spec)
+    {pipeline, chunks}
+  end
+
+  defp fixture_tags(<<>>, tags), do: Enum.reverse(tags)
+
+  defp fixture_tags(<<type, size::24, _timestamp::binary-size(7), _rest::binary>> = bytes, tags) do
+    tag_size = size + 15
+    <<tag::binary-size(^tag_size), rest::binary>> = bytes
+    tags = if type in [8, 9], do: [tag | tags], else: tags
+    fixture_tags(rest, tags)
+  end
+
+  defp feed_fixture(chunks, source) do
+    receive do
+      {:send_me_data, pid} ->
+        feed_fixture(chunks, pid)
+
+      {:demand_data, _count} when chunks != [] ->
+        [chunk | rest] = chunks
+        send(source, {:data, chunk})
+        feed_fixture(rest, source)
+
+      {:demand_data, _count} ->
+        send(source, :connection_closed)
+    end
+  end
 
   test "SourceBin outputs the correct number of audio and video buffers when the client connects to the given app and stream key" do
     self = self()

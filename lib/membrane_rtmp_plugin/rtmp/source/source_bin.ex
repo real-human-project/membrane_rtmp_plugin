@@ -24,6 +24,11 @@ defmodule Membrane.RTMP.SourceBin do
     accepted_format: AAC,
     availability: :on_request
 
+  def_output_pad :raw,
+    accepted_format: %Membrane.RemoteStream{content_format: Membrane.FLV},
+    availability: :on_request,
+    max_instances: 1
+
   def_options client_ref: [
                 default: nil,
                 spec: pid(),
@@ -46,6 +51,15 @@ defmodule Membrane.RTMP.SourceBin do
                 description: """
                 Time after which an unused client connection is automatically closed, expressed in `Membrane.Time.t()` units. Defaults to 5 seconds.
                 """
+              ],
+              raw_output?: [
+                default: false,
+                spec: boolean(),
+                description: """
+                Enable the optional `:raw` output before demuxing. Its FLV buffers
+                are copies of the source output and do not backpressure audio or
+                video. Link the pad when enabling this option.
+                """
               ]
 
   @impl true
@@ -56,11 +70,21 @@ defmodule Membrane.RTMP.SourceBin do
         url: opts.url,
         client_timeout: opts.client_timeout
       })
-      |> child(:demuxer, Membrane.FLV.Demuxer)
+
+    spec =
+      if opts.raw_output? do
+        spec
+        |> child(:raw_tee, Membrane.Tee.Master)
+        |> via_out(:master)
+        |> child(:demuxer, Membrane.FLV.Demuxer)
+      else
+        spec |> child(:demuxer, Membrane.FLV.Demuxer)
+      end
 
     state = %{
       demuxer_audio_pad_ref: nil,
-      demuxer_video_pad_ref: nil
+      demuxer_video_pad_ref: nil,
+      raw_output?: opts.raw_output?
     }
 
     {[spec: spec], state}
@@ -89,6 +113,15 @@ defmodule Membrane.RTMP.SourceBin do
     {actions, state} = maybe_link_video_pad(state)
 
     {[spec: spec] ++ actions, state}
+  end
+
+  def handle_pad_added(Pad.ref(:raw, _ref) = pad, _ctx, %{raw_output?: true} = state) do
+    spec = get_child(:raw_tee) |> via_out(:copy) |> bin_output(pad)
+    {[spec: spec], state}
+  end
+
+  def handle_pad_added(Pad.ref(:raw, _ref), _ctx, _state) do
+    raise ArgumentError, "Linking the :raw output requires raw_output?: true"
   end
 
   @impl true
