@@ -23,6 +23,15 @@ defmodule Membrane.RTMP.MessageHandler do
 
   # just to not waste time on chunking
   @server_chunk_size 4096
+  @enhanced_video_header_mask 0x80
+  @supported_video_four_ccs ["av01", "vp09", "hvc1"]
+
+  @type video_message_rejection :: %{
+          first_byte: byte(),
+          four_cc_hex: String.t(),
+          payload_length: non_neg_integer(),
+          reason: :unsupported_video_four_cc
+        }
 
   @type event() ::
           {:set_chunk_size_required, non_neg_integer()}
@@ -30,6 +39,7 @@ defmodule Membrane.RTMP.MessageHandler do
           | {:published, Membrane.RTMP.Messages.Publish.t()}
           | :delete_stream
           | {:data_available, binary()}
+          | {:video_message_rejected, video_message_rejection()}
   @type t() :: %{
           socket: :gen_tcp.socket() | :ssl.socket(),
           socket_module: :gen_tcp | :ssl,
@@ -95,6 +105,24 @@ defmodule Membrane.RTMP.MessageHandler do
   # 8.  [in] publish -> [out] stream begin 1, onStatus publish
   # 9.  [in] setDataFrame, media data -> [out] empty
   # 10. CONNECTED
+
+  defp do_handle_client_message(
+         %Messages.Video{data: <<first_byte, four_cc::binary-size(4), _rest::binary>> = data},
+         _header,
+         state
+       )
+       when first_byte >= @enhanced_video_header_mask and
+              four_cc not in @supported_video_four_ccs do
+    details = %{
+      first_byte: first_byte,
+      four_cc_hex: Base.encode16(four_cc, case: :lower),
+      payload_length: byte_size(data),
+      reason: :unsupported_video_four_cc
+    }
+
+    state = Map.update!(state, :events, &[{:video_message_rejected, details} | &1])
+    {:cont, state}
+  end
 
   defp do_handle_client_message(%module{data: data}, header, state)
        when module in [Messages.Audio, Messages.Video] do

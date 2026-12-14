@@ -50,6 +50,13 @@ behaviour can be provided by RTMP server user.
 
 Requires a client reference, which identifies a client handler that has been connected to the client, or an URL on which the client is supposed to connect. It receives RTMP stream, demuxes it and outputs H264 video and AAC audio.
 
+Enhanced video messages with an unknown FourCC are dropped before FLV demuxing.
+`Source` and `SourceBin` notify their parent with `{:video_message_rejected, details}`;
+`details` contains `first_byte`, `four_cc_hex`, `payload_length`, and
+`reason: :unsupported_video_four_cc`. The connection remains open and subsequent
+media messages continue to flow. Custom client handlers receive this notification
+through `handle_info/2`, including when the source has not requested its data yet.
+
 ## Client
 
 After establishing connection with server it waits to receive video and audio streams. Once both streams are received they are streamed to the server.

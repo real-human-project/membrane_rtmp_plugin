@@ -18,10 +18,15 @@ defmodule Membrane.RTMP.Source.ClientHandlerImpl do
 
   @impl true
   def handle_info({:send_me_data, source_pid}, state) do
-    buffers_to_send = Enum.reverse(state.buffered)
+    messages = Enum.reverse(state.buffered)
     state = %{state | source_pid: source_pid, buffered: []}
-    Enum.each(buffers_to_send, fn buffer -> send_data(state.source_pid, buffer) end)
+    Enum.each(messages, &send(source_pid, &1))
     state
+  end
+
+  @impl true
+  def handle_info({:video_message_rejected, _details} = notification, state) do
+    forward_message(notification, state)
   end
 
   @impl true
@@ -31,12 +36,7 @@ defmodule Membrane.RTMP.Source.ClientHandlerImpl do
 
   @impl true
   def handle_data_available(payload, state) do
-    if state.source_pid do
-      :ok = send_data(state.source_pid, payload)
-      state
-    else
-      %{state | buffered: [payload | state.buffered]}
-    end
+    forward_message({:data, payload}, state)
   end
 
   @impl true
@@ -51,8 +51,12 @@ defmodule Membrane.RTMP.Source.ClientHandlerImpl do
     state
   end
 
-  defp send_data(pid, payload) do
-    send(pid, {:data, payload})
-    :ok
+  defp forward_message(message, %{source_pid: nil} = state) do
+    %{state | buffered: [message | state.buffered]}
+  end
+
+  defp forward_message(message, state) do
+    send(state.source_pid, message)
+    state
   end
 end

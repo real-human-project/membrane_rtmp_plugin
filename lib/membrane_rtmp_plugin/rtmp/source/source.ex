@@ -214,6 +214,11 @@ defmodule Membrane.RTMP.Source do
   end
 
   @impl true
+  def handle_info({:video_message_rejected, _details} = notification, _ctx, state) do
+    {[notify_parent: notification], state}
+  end
+
+  @impl true
   def handle_info(:connection_closed, ctx, state) do
     if ctx.pads[:output].end_of_stream? do
       {[], state}
