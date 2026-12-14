@@ -161,6 +161,15 @@ defmodule Membrane.RTMP.SourceBin do
     {[notify_parent: :stream_deleted], state}
   end
 
+  def handle_child_notification(
+        {:video_message_rejected, _details} = notification,
+        :src,
+        _ctx,
+        state
+      ) do
+    {[notify_parent: notification], state}
+  end
+
   def handle_child_notification(notification, child, _ctx, state) do
     Membrane.Logger.warning(
       "Received unrecognized child notification from: #{inspect(child)}: #{inspect(notification)}"

@@ -63,6 +63,10 @@ defmodule Membrane.RTMPServer.ClientHandler do
   @doc """
   The callback invoked when the client handler receives a message
   that is not recognized as an internal message of the client handler.
+
+  Unknown enhanced video FourCCs are delivered as
+  `{:video_message_rejected, details}` without consuming media demand.
+  See `t:Membrane.RTMP.MessageHandler.video_message_rejection/0`.
   """
   @callback handle_info(msg :: term(), state()) :: state()
 
@@ -292,6 +296,10 @@ defmodule Membrane.RTMPServer.ClientHandler do
           | handler_state: new_handler_state,
             buffers_demanded: state.buffers_demanded - 1
         }
+
+      {:video_message_rejected, _details} = notification ->
+        handler_state = state.handler.handle_info(notification, state.handler_state)
+        %{state | handler_state: handler_state}
 
       {:connected, connected_msg} ->
         %{state | app: connected_msg.app}
